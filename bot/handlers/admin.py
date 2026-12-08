@@ -60,7 +60,8 @@ async def show(target: Message | CallbackQuery, text: str, b: InlineKeyboardBuil
 # ---------------- вход ----------------
 @router.message(CommandStart(), ~IsAdmin())
 async def start_guest(m: Message) -> None:
-    await m.answer(f"Это служебный бот для передачи заявок. Ваш Telegram ID: <code>{m.from_user.id}</code>",
+    await m.answer(f"Это служебный бот для передачи заявок.\n\nВаш Telegram ID: <code>{m.from_user.id}</code>\n"
+                   f"Чтобы стать администратором, отправьте этот номер владельцу бота.",
                    parse_mode="HTML")
 
 
@@ -89,7 +90,7 @@ async def main_menu(target, db: DB | None = None) -> None:
     ]:
         b.button(text=text, callback_data=Menu(section=sec))
     b.adjust(*([1] if pending else []), 2)
-    await show(target, "<b>Панель управления</b>\n\nБыстрые команды — в меню слева от поля ввода, справка: /help", b)
+    await show(target, "<b>Панель управления</b>\n\n💡 Быстрые команды есть в меню слева от поля ввода. Справка: /help", b)
 
 
 # ---------------- чаты ----------------
@@ -99,8 +100,8 @@ async def chats_list(cb: CallbackQuery, callback_data: Menu, db: DB) -> None:
     chats = await db.list_chats(kind)
     title = "Рабочие чаты менеджеров" if kind == "source" else "Чаты партнёров"
     text = (f"<b>{title}</b>\n\n🟢 активен · ⏸ отключён\n\n"
-            "Добавить: добавьте бота в группу — вопрос «что это за чат?» придёт сюда, в личку. "
-            "В самом чате бот ничего не пишет.")
+            "💡 Чтобы добавить чат, добавьте бота в группу. Вопрос «что это за чат?» придёт сюда, в личку. "
+            "В самой группе бот ничего не пишет.")
     if not chats:
         text += "\n\nПока пусто."
     b = InlineKeyboardBuilder()
@@ -128,7 +129,7 @@ async def chat_card(cb: CallbackQuery, db: DB, chat_id: int) -> None:
         section = "src"
     else:
         tags = await db.tags_for_chat(chat_id)
-        lines.append("Хештеги: " + (", ".join(f"#{h(t['display'])}" for t in tags) or "— не привязаны"))
+        lines.append("Хештеги: " + (", ".join(f"#{h(t['display'])}" for t in tags) or "не привязаны"))
         b.button(text="#️⃣ Хештеги этого чата", callback_data=ChatCb(action="tags", chat_id=chat_id))
         section = "prt"
     b.button(text="⏸ Отключить" if c["active"] else "▶️ Включить", callback_data=ChatCb(action="toggle", chat_id=chat_id))
@@ -205,11 +206,11 @@ async def chat_tag_toggle(cb: CallbackQuery, callback_data: ChatTag, db: DB) -> 
 async def pending_list(cb: CallbackQuery, db: DB) -> None:
     pending = await db.list_pending()
     if not pending:
-        await show(cb, "Новых чатов нет. Добавьте бота в группу — вопрос придёт сюда.", _back())
+        await show(cb, "Новых чатов нет. Добавьте бота в группу, и вопрос придёт сюда.", _back())
         return
     await cb.answer()
     for p in pending:
-        await cb.message.answer(f"<b>{h(p['title'])}</b> — что это за чат?", parse_mode="HTML",
+        await cb.message.answer(f"<b>{h(p['title'])}</b>: что это за чат?", parse_mode="HTML",
                                 reply_markup=register_kb(p["chat_id"]))
 
 
@@ -228,7 +229,7 @@ async def routes_screen(cb: CallbackQuery, db: DB, chat_id: int) -> None:
     b.button(text="‹ Назад", callback_data=ChatCb(action="open", chat_id=chat_id))
     b.adjust(2)
     await show(cb, "<b>Разрешённые направления</b>\n\nОтметьте хештеги, которые можно отправлять из этого чата.\n"
-                   "Если ничего не отмечено — разрешены все.", b)
+                   "Если ничего не отмечено, разрешены все.", b)
 
 
 @router.callback_query(RouteCb.filter(), IsAdmin())
@@ -276,7 +277,7 @@ async def pick_chat(target, tag_id: int, db: DB, title: str) -> None:
         b.button(text=c["title"], callback_data=TagBind(tag_id=tag_id, chat_id=c["chat_id"]))
     back_btn(b, "tags", "Отмена")
     b.adjust(1)
-    hint = "" if chats else "\n\nНет чатов партнёров — сначала добавьте бота в чат партнёра и выберите «Чат партнёра»."
+    hint = "" if chats else "\n\nНет чатов партнёров. Сначала добавьте бота в чат партнёра и выберите «Чат партнёра»."
     await show(target, title + hint, b)
 
 
@@ -387,7 +388,7 @@ async def hist_page(cb: CallbackQuery, db: DB, cfg: Config, offset: int) -> None
     b = InlineKeyboardBuilder()
     b.button(text="🔎 Найти по номеру", callback_data=Menu(section="find"))
     for r in rows:
-        b.button(text=f"№{r['id']} · {r['client_name'] or '—'} · #{r['tag']} · {STATUS_LABELS.get(r['status'], r['status'])}",
+        b.button(text=f"№{r['id']} · {r['client_name'] or 'без имени'} · #{r['tag']} · {STATUS_LABELS.get(r['status'], r['status'])}",
                  callback_data=ReqCb(req=r["id"]))
     nav = []
     if offset + PAGE < total:
@@ -426,13 +427,14 @@ async def req_card(target, db: DB, cfg: Config, req_id: int) -> None:
     r = await db.get_request(req_id)
     src = await db.get_chat(r["source_chat_id"])
     hist = await db.status_history(req_id)
-    mgr = f'<a href="tg://user?id={r["manager_id"]}">{r["manager_id"]}</a>' if r["manager_id"] else "—"
+    mgr = f'<a href="tg://user?id={r["manager_id"]}">{r["manager_id"]}</a>' if r["manager_id"] else "нет"
     lines = [
         f"<b>Заявка №{r['id']}</b>",
         f"Создана: {fmt_ts(r['created_at'], cfg)}",
         f"ФИО: {h(r['client_name'])}",
         f"Телефон: {h(r['phone'])}",
         f"Автомобиль: {h(r['car'])}",
+        f"Перенос на: {h(r['resched_date'])}",
         f"Дата выдачи: {h(r['issue_date'])}",
         f"Комментарий: {h(r['comment'])}",
         f"Хештег: #{h(r['tag'])} → {h(r['partner_title'])}",
@@ -443,7 +445,7 @@ async def req_card(target, db: DB, cfg: Config, req_id: int) -> None:
     ]
     for s in hist:
         who = f" · ID {s['changed_by']}" if s["changed_by"] else ""
-        lines.append(f"{fmt_ts(s['changed_at'], cfg)} — {STATUS_LABELS.get(s['status'], s['status'])}{who}")
+        lines.append(f"{fmt_ts(s['changed_at'], cfg)}: {STATUS_LABELS.get(s['status'], s['status'])}{who}")
     b = InlineKeyboardBuilder()
     back_btn(b, "hist", "‹ К истории")
     await show(target, "\n".join(lines), b)
@@ -462,12 +464,12 @@ async def stats(cb: CallbackQuery, db: DB, cfg: Config) -> None:
         f"30 дней: {await db.count_since(d30)} · всего: {await db.count_since(0)}",
         "", "<b>По партнёрам (30 дней)</b>",
     ]
-    lines += [f"#{h(r['k'])}: {r['n']}" for r in await db.group_count("tag", d30)] or ["—"]
+    lines += [f"#{h(r['k'])}: {r['n']}" for r in await db.group_count("tag", d30)] or ["нет данных"]
     lines += ["", "<b>По статусам (30 дней)</b>"]
-    lines += [f"{STATUS_LABELS.get(r['k'], r['k'])}: {r['n']}" for r in await db.group_count("status", d30)] or ["—"]
+    lines += [f"{STATUS_LABELS.get(r['k'], r['k'])}: {r['n']}" for r in await db.group_count("status", d30)] or ["нет данных"]
     lines += ["", "<b>Менеджеры, топ-10 (30 дней)</b>"]
     lines += [f'<a href="tg://user?id={r["k"]}">{r["k"]}</a>: {r["n"]}'
-              for r in await db.group_count("manager_id", d30, 10) if r["k"]] or ["—"]
+              for r in await db.group_count("manager_id", d30, 10) if r["k"]] or ["нет данных"]
     b = InlineKeyboardBuilder()
     b.button(text="🔄 Обновить", callback_data=Menu(section="stats"))
     back_btn(b)
@@ -479,7 +481,9 @@ async def stats(cb: CallbackQuery, db: DB, cfg: Config) -> None:
 @router.callback_query(Menu.filter(F.section == "admins"), IsAdmin())
 async def admins_list(cb: CallbackQuery, db: DB, cfg: Config, state: FSMContext) -> None:
     await state.clear()
-    lines = ["<b>Администраторы</b>", ""]
+    lines = ["<b>Администраторы</b>",
+             "💡 Админов может быть несколько. Человек пишет боту /start и получает свой ID. "
+             "Нажмите «Добавить» и пришлите этот ID или перешлите любое его сообщение.", ""]
     lines += [f"👑 <code>{o}</code> (владелец, из .env)" for o in sorted(cfg.owner_ids)]
     b = InlineKeyboardBuilder()
     b.button(text="➕ Добавить", callback_data=AdminCb(action="add", user_id=0))
@@ -549,7 +553,7 @@ async def settings_menu(cb: CallbackQuery, db: DB) -> None:
     b.adjust(1)
     await show(cb, "<b>Настройки</b>\n\n"
                    "<b>Единая форма</b>: заявка уходит, только если заполнены обязательные поля. Партнёру "
-                   "передаются только поля формы — всё, что написано вне её, отбрасывается.\n\n"
+                   "передаются только поля формы, всё написанное вне её отбрасывается. Свой контакт менеджер может оставить в «Комментарии».\n\n"
                    "<b>Уведомления менеджерам</b> уходят ответом на заявку: "
                    "«Заявка №1058. Иван Иванов. Статус: получил автомобиль».", b)
 
@@ -578,11 +582,11 @@ async def export_csv(m: Message, db: DB, cfg: Config) -> None:
     buf = io.StringIO()
     w = csv.writer(buf, delimiter=";")
     w.writerow(["Номер", "Дата", "Рабочий чат", "ID менеджера", "ФИО", "Телефон", "Автомобиль", "Дата выдачи",
-                "Комментарий", "Хештег", "Партнёр", "Статус"])
+                "Комментарий", "Хештег", "Партнёр", "Статус", "Перенос на"])
     for r in await db.all_requests():
         w.writerow([r["id"], fmt_ts(r["created_at"], cfg), r["source_title"], r["manager_id"], r["client_name"],
                     r["phone"], r["car"], r["issue_date"], r["comment"], r["tag"], r["partner_title"],
-                    STATUS_LABELS.get(r["status"], r["status"])])
+                    STATUS_LABELS.get(r["status"], r["status"]), r["resched_date"]])
     data = ("﻿" + buf.getvalue()).encode("utf-8")  # BOM — чтобы Excel открыл кириллицу
     name = f"zayavki_{datetime.now(cfg.tz):%Y-%m-%d}.csv"
     await m.answer_document(BufferedInputFile(data, name), caption="Все заявки")
@@ -597,21 +601,24 @@ HELP = f"""<b>Как работает бот</b>
 
 <b>Форма заявки</b> (шаблон в рабочем чате: /template)
 <code>{FORM_TEMPLATE}</code>
-Если обязательное поле не заполнено, бот ответит «❌ не отправлена» — менеджер исправляет это же сообщение, и заявка уходит сама.
+Если обязательное поле не заполнено, бот ответит «❌ не отправлена», а менеджер исправляет это же сообщение, и заявка уходит сама.
 
 <b>Команды</b>
-/admin — панель управления
-/chats — рабочие чаты, партнёры, новые чаты
-/tags — хештеги: создать, переименовать, перепривязать, отключить
-/history — последние заявки
-/find 1058 — карточка заявки с историей статусов
-/stats — статистика по партнёрам, статусам, менеджерам
-/export — все заявки в CSV (открывается в Excel)
-/backup — копия базы файлом (автоматически каждый день в 03:00)
-/cancel — выйти из любого шага
+/admin: панель управления
+/chats: рабочие чаты, партнёры, новые чаты
+/tags: хештеги: создать, переименовать, перепривязать, отключить
+/history: последние заявки
+/find 1058: карточка заявки с историей статусов
+/stats: статистика по партнёрам, статусам, менеджерам
+/export: все заявки в CSV (открывается в Excel)
+/backup: копия базы файлом (автоматически каждый день в 03:00)
+/cancel: выйти из любого шага
 
 <b>Партнёры</b>
-Под каждой заявкой у партнёра кнопки статусов. Уведомлять ли менеджеров о смене статуса — /admin → Настройки."""
+Под каждой заявкой у партнёра кнопки статусов. Уведомления менеджерам о смене статуса включаются в /admin, раздел «Настройки». При «Перенос даты» бот спросит у партнёра новую дату.
+
+<b>Администраторы</b>
+Их может быть сколько угодно. Человек пишет боту /start и получает свой ID, вы добавляете его в /admin, раздел «Администраторы».""" 
 
 
 @router.message(Command("help"), IsAdmin())

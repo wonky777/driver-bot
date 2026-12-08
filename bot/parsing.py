@@ -33,6 +33,12 @@ def extract_tags(text: str) -> list[str]:
     return seen
 
 
+def strip_tags(text: str, remove_tags: list[str]) -> str:
+    """Убирает только служебные хештеги, остальное не трогает."""
+    rm = {norm_tag(t) for t in remove_tags}
+    return TAG_RE.sub(lambda m: "" if norm_tag(m.group(1)) in rm else m.group(0), text or "")
+
+
 def clean_text(text: str, remove_tags: list[str]) -> str:
     """Убирает служебные хештеги, @упоминания и ссылки на Telegram-аккаунты/чаты."""
     rm = {norm_tag(t) for t in remove_tags}
@@ -112,7 +118,7 @@ def phone_ok(phone: str | None) -> bool:
 def form_problems(form: dict[str, str], required: list[str]) -> list[str]:
     problems = [FIELD_TITLES[k] for k in required if not form.get(k)]
     if form.get("phone") and not phone_ok(form["phone"]):
-        problems.append("Телефон (нужно 10–11 цифр)")
+        problems.append("Телефон (нужно 10 или 11 цифр)")
     return problems
 
 

@@ -25,7 +25,7 @@ def load_config() -> Config:
     )
     if not owners:  # бот всё равно стартует: /start в личке покажет ID, его и впишите
         import logging
-        logging.warning("OWNER_IDS не задан — админов нет. Напишите боту /start, чтобы узнать свой ID")
+        logging.warning("OWNER_IDS не задан, админов нет. Напишите боту /start, чтобы узнать свой ID")
     return Config(
         token=token,
         owner_ids=owners,

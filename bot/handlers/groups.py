@@ -47,8 +47,12 @@ async def _hide_command(m: Message) -> None:
 
 @router.message(Command("template", "shablon"))
 async def template_cmd(m: Message) -> None:
-    await m.reply("Шаблон заявки — скопируйте, заполните и добавьте хештег партнёра:\n\n"
-                  f"{FORM_TEMPLATE}\n\n#ТЕГ")
+    await m.reply("Шаблон заявки. Скопируйте, заполните и поставьте хештег партнёра:\n\n"
+                  f"{FORM_TEMPLATE}\n\n#ТЕГ\n\n"
+                  "💡 Ошиблись или забыли поле? Не пишите заново: нажмите на своё сообщение, выберите «Изменить» и допишите. "
+                  "Бот отправит заявку сам.\n"
+                  "💡 Хотите, чтобы партнёр мог связаться с вами? Напишите свой контакт в «Комментарий». "
+                  "Всё, что написано вне полей формы, партнёр не увидит.")
 
 
 @router.my_chat_member(ChatMemberUpdatedFilter(JOIN_TRANSITION), GROUPS)
@@ -59,7 +63,10 @@ async def bot_added(ev: ChatMemberUpdated, bot: Bot, db: DB, cfg: Config) -> Non
     await db.add_pending(ev.chat.id, title, ev.from_user.id)
     if await user_is_admin(ev.from_user.id, db, cfg):
         await dm_or_group(bot, ev.from_user.id, ev.chat.id,
-                          f"Меня добавили в <b>{h(title)}</b>. Что это за чат?", reply_markup=register_kb(ev.chat.id))
+                          f"Меня добавили в <b>{h(title)}</b>. Что это за чат?\n\n"
+                          "📥 <b>Рабочий чат менеджеров</b>: отсюда заявки с хештегами будут уходить партнёрам.\n"
+                          "🤝 <b>Чат партнёра</b>: сюда будут приходить заявки. Следующим шагом выберете его хештег.\n\n"
+                          "В самом чате я ничего писать не буду.", reply_markup=register_kb(ev.chat.id))
     else:  # добавил не админ — сообщаем владельцам, в группе молчим
         for owner in cfg.owner_ids:
             try:
@@ -102,13 +109,13 @@ async def register_cb(cb: CallbackQuery, callback_data: RegisterCb, bot: Bot, db
     await db.upsert_chat(cid, title, callback_data.kind)
     if in_group:  # убираем следы из чата, продолжаем в личке
         await cb.message.delete()
-        await cb.answer("Готово. Остальное — в личке с ботом")
+        await cb.answer("Готово. Остальное в личке с ботом")
         if callback_data.kind == "partner":
             await dm_or_group(bot, cb.from_user.id, cid, f"<b>{h(title)}</b> подключён как чат партнёра. Привяжите хештег: /chats")
         return
     if callback_data.kind == "source":
-        await cb.message.edit_text(f"✅ <b>{h(title)}</b> — рабочий чат менеджеров. "
-                                   f"Сообщения с хештегами отсюда будут уходить партнёрам.", parse_mode="HTML")
+        await cb.message.edit_text(f"✅ <b>{h(title)}</b> подключён как рабочий чат менеджеров.\n\n"
+                                   f"💡 Попросите менеджеров написать там /template: бот покажет шаблон заявки.", parse_mode="HTML")
     else:
         await partner_tag_picker(cb, db, cid, first_time=True)
 

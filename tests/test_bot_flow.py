@@ -314,10 +314,10 @@ async def test_strict_form_reject_then_edit(env):
     await feed(bot, dp, edited_message=bad.model_copy(update={"text": FORM}))
     to_p = [c for c in sent(s, SendMessage) if c.chat_id == GRIFON][0]
     assert to_p.text == ("Заявка №1058\n\nФИО: Иван Иванов\nТелефон: +7 999 123-45-67\n"
-                         "Автомобиль: TENET T7\nКомментарий: готов выйти сразу\nмой тг")
+                         "Автомобиль: TENET T7\nКомментарий: готов выйти сразу\nмой тг @manager_max")
     assert sent(s, DeleteMessage)
     r = await db.get_request(1058)
-    assert (r["car"], r["comment"]) == ("TENET T7", "готов выйти сразу\nмой тг")
+    assert (r["car"], r["comment"]) == ("TENET T7", "готов выйти сразу\nмой тг @manager_max")
     # повторная правка уже отправленной заявки — без дублей
     await feed(bot, dp, edited_message=bad.model_copy(update={"text": FORM + " ок"}))
     assert await db.count_requests() == 1
@@ -345,3 +345,31 @@ async def test_required_fields_setting_and_backup(env, tmp_path):
     assert os.path.exists(path) and sent(s, SendDocument)[-1].chat_id == OWNER
     async with aiosqlite.connect(path) as c:
         assert (await (await c.execute("SELECT value FROM settings WHERE key='required_fields'")).fetchone())[0] == "name,phone,issue_date"
+
+
+async def test_contacts_only_in_comment(env):
+    bot, dp, db, s = env
+    await db.set_setting("strict_form", "1")
+    await feed(bot, dp, message=gmsg("ФИО: Иван @manager_max\nТелефон: +79991234567\nКомментарий: пишите @manager_max\n#grifon"))
+    t = [c for c in sent(s, SendMessage) if c.chat_id == GRIFON][0].text
+    assert "ФИО: Иван\n" in t and "Комментарий: пишите @manager_max" in t
+
+
+async def test_resched_asks_date(env):
+    bot, dp, db, s = env
+    await db.set_setting("notify_managers", "1")
+    await feed(bot, dp, message=gmsg(MSG))
+    r = await db.get_request(1058)
+    pm = Message(message_id=r["partner_message_id"], date=datetime.now(), chat=Chat(id=GRIFON, type="supergroup"))
+    await feed(bot, dp, callback_query=CallbackQuery(id="x1", chat_instance="ci", message=pm, data=StatusCb(req=1058, code="resched").pack(),
+                                                     from_user=User(id=PARTNER_USER, is_bot=False, first_name="P")))
+    ask = sent(s, SendMessage)[-1]
+    assert ask.chat_id == GRIFON and ask.text.startswith("📅 Заявка №1058")
+    assert not any(c.chat_id == SRC and "Перенос" in (c.text or "") for c in sent(s, SendMessage))
+    ask_msg = Message(message_id=9999, date=datetime.now(), chat=Chat(id=GRIFON, type="supergroup"),
+                      from_user=User(id=42, is_bot=True, first_name="bot"), text=ask.text)
+    reply = gmsg("18 декабря", chat=GRIFON, user=PARTNER_USER).model_copy(update={"reply_to_message": ask_msg})
+    await feed(bot, dp, message=reply)
+    assert (await db.get_request(1058))["resched_date"] == "18 декабря"
+    note = sent(s, SendMessage)[-1]
+    assert note.chat_id == SRC and note.text == "Заявка №1058. Иван Иванов. Перенос на 18 декабря"

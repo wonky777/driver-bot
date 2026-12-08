@@ -31,7 +31,7 @@ async def send_backup(bot: Bot, db: DB, cfg: Config, to: list[int] | None = None
     for uid in to or sorted(cfg.owner_ids):
         try:
             await bot.send_document(uid, FSInputFile(path), disable_notification=True,
-                                    caption=f"💾 Бэкап базы, заявок: {total}. Хранить в надёжном месте — внутри персональные данные.")
+                                    caption=f"💾 Бэкап базы, заявок: {total}. Внутри персональные данные, никому не пересылайте.")
         except TelegramAPIError as e:
             log.warning("Бэкап не доставлен %s: %s", uid, e)
     return path

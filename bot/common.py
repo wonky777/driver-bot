@@ -22,7 +22,7 @@ STATUS_LABELS = {"new": "Новая", "failed": "Не доставлена", **S
 
 
 def h(value) -> str:
-    return escape(str(value)) if value is not None else "—"
+    return escape(str(value)) if value is not None else "нет"
 
 
 def fmt_ts(ts: int, cfg: Config) -> str:

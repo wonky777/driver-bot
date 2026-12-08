@@ -14,7 +14,7 @@ from ..db import DB
 from collections import OrderedDict
 
 from ..parsing import (
-    FORM_TEMPLATE, clean_text, extract_fields, extract_tags, form_problems, parse_form, render_form, truncate,
+    FORM_TEMPLATE, strip_tags, clean_text, extract_fields, extract_tags, form_problems, parse_form, render_form, truncate,
 )
 
 log = logging.getLogger(__name__)
@@ -77,7 +77,10 @@ async def process(msgs: list[Message], bot: Bot, db: DB) -> None:
     key = (first.chat.id, carrier.message_id)
     fields: dict[str, str | None] = {}
     if await db.get_setting("strict_form") == "1":
-        form = parse_form(cleaned)
+        # контакты менеджер может оставить только в «Комментарии»; в остальных полях их вычищаем
+        form = parse_form(strip_tags(raw, [t["name"] for t in tags]))
+        form = {k: (v if k == "comment" else clean_text(v, [])) for k, v in form.items()}
+        form = {k: v for k, v in form.items() if v}
         required = [x for x in (await db.get_setting("required_fields")).split(",") if x]
         if problems := form_problems(form, required):
             await _reject(bot, first.chat.id, carrier.message_id, problems)
@@ -117,7 +120,7 @@ async def process(msgs: list[Message], bot: Bot, db: DB) -> None:
             lines.append(f"⚠️ {label}: не удалось отправить (бот удалён из чата партнёра?). Сообщите администратору")
             continue
         await db.set_partner_message(req_id, pmid)
-        lines.append(f"✅ Заявка №{req_id} отправлена → {label}")
+        lines.append(f"✅ Заявка №{req_id} отправлена в {label}")
 
     await bot.send_message(
         first.chat.id, "\n".join(lines),
@@ -128,7 +131,8 @@ async def process(msgs: list[Message], bot: Bot, db: DB) -> None:
 async def _reject(bot: Bot, chat_id: int, message_id: int, problems: list[str]) -> None:
     key = (chat_id, message_id)
     text = ("❌ Заявка не отправлена. Не заполнено: " + ", ".join(problems) + ".\n\n"
-            "Исправьте это сообщение (Изменить) — бот отправит его сам, писать заново не нужно.\n\n"
+            "💡 Писать заново не нужно. Нажмите на своё сообщение, выберите «Изменить» и допишите. "
+            "Бот отправит заявку сам, а это сообщение исчезнет.\n\n"
             f"Шаблон:\n{FORM_TEMPLATE}\n#ТЕГ")
     if old := _errors.get(key):
         try:

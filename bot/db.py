@@ -61,7 +61,7 @@ CREATE TABLE IF NOT EXISTS settings (
 """
 
 DEFAULT_SETTINGS = {"status_buttons": "1", "notify_managers": "0", "strict_form": "1", "required_fields": "name,phone"}
-NEW_REQUEST_COLUMNS = {"car": "TEXT", "issue_date": "TEXT", "comment": "TEXT"}
+NEW_REQUEST_COLUMNS = {"car": "TEXT", "issue_date": "TEXT", "comment": "TEXT", "resched_date": "TEXT"}
 
 
 def now() -> int:
@@ -277,6 +277,14 @@ class DB:
         await self.conn.execute(
             "INSERT INTO status_history (request_id, status, changed_at, changed_by) VALUES (?, ?, ?, ?)",
             (request_id, status, now(), changed_by),
+        )
+        await self.conn.commit()
+
+    async def set_resched_date(self, request_id: int, value: str, changed_by: int | None) -> None:
+        await self.conn.execute("UPDATE requests SET resched_date = ? WHERE id = ?", (value, request_id))
+        await self.conn.execute(
+            "INSERT INTO status_history (request_id, status, changed_at, changed_by) VALUES (?, 'resched', ?, ?)",
+            (request_id, now(), changed_by),
         )
         await self.conn.commit()
 
