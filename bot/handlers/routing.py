@@ -1,0 +1,121 @@
+"""Главная логика: сообщение с хештегом в рабочем чате → анонимная копия в чат партнёра."""
+import asyncio
+import logging
+
+from aiogram import Bot, F, Router
+from aiogram.exceptions import TelegramAPIError
+from aiogram.types import (
+    InputMediaAudio, InputMediaDocument, InputMediaPhoto, InputMediaVideo, Message, ReplyParameters,
+)
+
+from ..common import status_kb
+from ..config import Config
+from ..db import DB
+from ..parsing import clean_text, extract_fields, extract_tags, truncate
+
+log = logging.getLogger(__name__)
+router = Router(name="routing")
+
+_albums: dict[str, list[Message]] = {}
+
+
+@router.message(F.chat.type.in_({"group", "supergroup"}))
+async def on_group_message(m: Message, bot: Bot, db: DB, cfg: Config) -> None:
+    if (m.text or "").startswith("/"):
+        return
+    if m.media_group_id:
+        key = f"{m.chat.id}:{m.media_group_id}"
+        if key in _albums:
+            _albums[key].append(m)
+            return
+        _albums[key] = [m]
+        await asyncio.sleep(cfg.album_wait)  # ждём остальные части альбома
+        msgs = sorted(_albums.pop(key), key=lambda x: x.message_id)
+        await process(msgs, bot, db)
+    else:
+        await process([m], bot, db)
+
+
+async def process(msgs: list[Message], bot: Bot, db: DB) -> None:
+    first = msgs[0]
+    chat = await db.get_chat(first.chat.id)
+    if not chat or chat["kind"] != "source" or not chat["active"]:
+        return
+    carrier = next((x for x in msgs if x.text or x.caption), None)
+    if not carrier:
+        return
+    raw = carrier.text or carrier.caption
+    tags = await db.find_tags(extract_tags(raw))
+    if not tags:
+        return  # нет зарегистрированных хештегов — игнорируем
+
+    allowed = await db.allowed_tag_ids(chat["chat_id"])
+    cleaned = clean_text(raw, [t["name"] for t in tags])
+    client, phone = extract_fields(cleaned)
+    manager_id = carrier.from_user.id if carrier.from_user else None
+    with_buttons = await db.get_setting("status_buttons") == "1"
+
+    lines = []
+    for t in tags:
+        label = f"#{t['display']}"
+        if allowed and t["id"] not in allowed:
+            lines.append(f"⛔️ {label}: из этого чата отправка партнёру не разрешена")
+            continue
+        if not t["active"] or not t["chat_id"] or not t["chat_active"] or t["chat_kind"] != "partner":
+            lines.append(f"⏸ {label}: партнёр временно отключён, заявка не отправлена")
+            continue
+        req_id = await db.create_request(
+            source_chat_id=first.chat.id, source_message_id=carrier.message_id, manager_id=manager_id,
+            client_name=client, phone=phone, tag=t["display"], partner_chat_id=t["chat_id"],
+        )
+        try:
+            pmid = await deliver(bot, msgs, t["chat_id"], req_id, cleaned, with_buttons)
+        except TelegramAPIError as e:
+            log.warning("Не удалось отправить заявку %s в %s: %s", req_id, t["chat_id"], e)
+            await db.set_status(req_id, "failed", None)
+            lines.append(f"⚠️ {label}: не удалось отправить (бот удалён из чата партнёра?). Сообщите администратору")
+            continue
+        await db.set_partner_message(req_id, pmid)
+        lines.append(f"✅ Заявка №{req_id} отправлена → {label}")
+
+    await bot.send_message(
+        first.chat.id, "\n".join(lines),
+        reply_parameters=ReplyParameters(message_id=carrier.message_id, allow_sending_without_reply=True),
+    )
+
+
+async def deliver(bot: Bot, msgs: list[Message], chat_id: int, req_id: int, cleaned: str, with_buttons: bool) -> int:
+    """Отправляет копию от имени бота: без автора, без ссылки на исходник. Возвращает id сообщения с кнопками."""
+    header = f"Заявка №{req_id}"
+    body = f"{header}\n\n{cleaned}" if cleaned else header
+    kb = status_kb(req_id, "new") if with_buttons else None
+
+    if len(msgs) == 1:
+        m = msgs[0]
+        if m.text is not None:
+            sent = await bot.send_message(chat_id, truncate(body, 4096), reply_markup=kb)
+        else:  # фото / документ / видео с подписью — копия с очищенной подписью
+            sent = await bot.copy_message(
+                chat_id, m.chat.id, m.message_id, caption=truncate(body, 1024), reply_markup=kb
+            )
+        return sent.message_id
+
+    media = []
+    for i, m in enumerate(msgs):
+        cap = truncate(body, 1024) if i == 0 else None
+        if m.photo:
+            media.append(InputMediaPhoto(media=m.photo[-1].file_id, caption=cap))
+        elif m.video:
+            media.append(InputMediaVideo(media=m.video.file_id, caption=cap))
+        elif m.document:
+            media.append(InputMediaDocument(media=m.document.file_id, caption=cap))
+        elif m.audio:
+            media.append(InputMediaAudio(media=m.audio.file_id, caption=cap))
+    sent = await bot.send_media_group(chat_id, media)
+    if kb is None:
+        return sent[0].message_id
+    btn = await bot.send_message(  # к альбому кнопки не крепятся — отдельное сообщение в ответ
+        chat_id, header, reply_markup=kb,
+        reply_parameters=ReplyParameters(message_id=sent[0].message_id, allow_sending_without_reply=True),
+    )
+    return btn.message_id

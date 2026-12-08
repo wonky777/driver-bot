@@ -1,0 +1,35 @@
+import os
+from dataclasses import dataclass
+from zoneinfo import ZoneInfo
+
+from dotenv import load_dotenv
+
+
+@dataclass(frozen=True)
+class Config:
+    token: str
+    owner_ids: frozenset[int]
+    db_path: str
+    request_id_start: int
+    album_wait: float
+    tz: ZoneInfo
+
+
+def load_config() -> Config:
+    load_dotenv()
+    token = os.getenv("BOT_TOKEN", "").strip()
+    if not token:
+        raise SystemExit("BOT_TOKEN не задан (см. .env.example)")
+    owners = frozenset(
+        int(x) for x in os.getenv("OWNER_IDS", "").replace(" ", "").split(",") if x
+    )
+    if not owners:
+        raise SystemExit("OWNER_IDS не задан: впишите свой Telegram ID (узнать: напишите боту /start)")
+    return Config(
+        token=token,
+        owner_ids=owners,
+        db_path=os.getenv("DB_PATH", "data/bot.db"),
+        request_id_start=int(os.getenv("REQUEST_ID_START", "1")),
+        album_wait=float(os.getenv("ALBUM_WAIT", "1.2")),
+        tz=ZoneInfo(os.getenv("TZ_NAME", "Europe/Moscow")),
+    )
