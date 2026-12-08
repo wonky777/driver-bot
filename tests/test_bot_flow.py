@@ -230,3 +230,59 @@ async def test_history_card_export_and_add_tag(env):
     await click(f"tb:0:{ROOLIM}")
     t = await db.get_tag_by_name("левелап")
     assert t["chat_id"] == ROOLIM and t["display"] == "ЛЕВЕЛАП"
+
+
+async def test_connect_chat_silently_via_dm(env):
+    from aiogram.types import ChatMemberMember, ChatMemberLeft, ChatMemberUpdated
+    bot, dp, db, s = env
+    new_chat = -4001
+    owner = User(id=OWNER, is_bot=False, first_name="A")
+    me = User(id=42, is_bot=True, first_name="bot")
+    ev = ChatMemberUpdated(chat=Chat(id=new_chat, type="supergroup", title="ЛЕВЕЛ АП"), from_user=owner,
+                           date=datetime.now(), old_chat_member=ChatMemberLeft(user=me),
+                           new_chat_member=ChatMemberMember(user=me))
+    await feed(bot, dp, my_chat_member=ev)
+    q = sent(s, SendMessage)[-1]
+    assert q.chat_id == OWNER and "ЛЕВЕЛ АП" in q.text  # вопрос ушёл в личку, не в группу
+    assert (await db.get_pending(new_chat))["title"] == "ЛЕВЕЛ АП"
+
+    pm = Message(message_id=next(ids), date=datetime.now(), chat=Chat(id=OWNER, type="private"), from_user=owner, text="x")
+
+    async def click(data):
+        await feed(bot, dp, callback_query=CallbackQuery(id=str(next(ids)), chat_instance="c", data=data,
+                                                         from_user=owner, message=pm))
+    await click(f"reg:partner:{new_chat}")
+    assert (await db.get_chat(new_chat))["kind"] == "partner" and not await db.get_pending(new_chat)
+    assert "Какие хештеги" in sent(s, EditMessageText)[-1].text
+    await click(f"c:newtag:{new_chat}")
+    await feed(bot, dp, message=pm.model_copy(update={"text": "LevelUp", "message_id": next(ids)}))
+    assert (await db.get_tag_by_name("levelup"))["chat_id"] == new_chat
+    # перепривязка существующего тега кнопкой
+    roolim = await db.get_tag_by_name("roolim")
+    await click(f"ct:{new_chat}:{roolim['id']}")
+    assert (await db.get_tag_by_name("roolim"))["chat_id"] == new_chat
+    assert not any(getattr(c, "chat_id", None) == new_chat for c in s.calls)  # в группу — ни слова
+
+
+async def test_group_command_hidden_and_answered_in_dm(env):
+    from aiogram.methods import DeleteMessage
+    bot, dp, db, s = env
+    await feed(bot, dp, message=gmsg("/partner", chat=-5001, user=OWNER))
+    assert sent(s, DeleteMessage) and sent(s, SendMessage)[-1].chat_id == OWNER
+
+
+async def test_quick_commands(env):
+    bot, dp, db, s = env
+    await feed(bot, dp, message=gmsg(MSG))
+    owner = User(id=OWNER, is_bot=False, first_name="A")
+
+    async def cmd(text):
+        await feed(bot, dp, message=Message(message_id=next(ids), date=datetime.now(), text=text,
+                                            chat=Chat(id=OWNER, type="private"), from_user=owner))
+        return sent(s, SendMessage)[-1].text
+    assert "/find 1058" in await cmd("/help")
+    assert "Заявка №1058" in await cmd("/find 1058")
+    assert "Статистика" in await cmd("/stats")
+    assert "Хештеги" in await cmd("/tags")
+    assert "История" in await cmd("/history")
+    assert "Чаты" in await cmd("/chats")

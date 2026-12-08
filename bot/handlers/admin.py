@@ -5,14 +5,16 @@ from datetime import datetime, timedelta
 
 from aiogram import F, Router
 from aiogram.exceptions import TelegramBadRequest
-from aiogram.filters import Command, CommandStart, StateFilter
+from aiogram import Bot
+from aiogram.exceptions import TelegramAPIError
+from aiogram.filters import Command, CommandObject, CommandStart, StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
-from aiogram.types import BufferedInputFile, CallbackQuery, Message
+from aiogram.types import BotCommand, BotCommandScopeChat, BufferedInputFile, CallbackQuery, Message
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from ..common import (
-    STATUS_LABELS, AdminCb, ChatCb, HistPage, IsAdmin, Menu, ReqCb, RouteCb, SettingCb, TagBind, TagCb,
+    ADMIN_COMMANDS, STATUS_LABELS, AdminCb, ChatCb, ChatTag, register_kb, HistPage, IsAdmin, Menu, ReqCb, RouteCb, SettingCb, TagBind, TagCb,
     back_btn, fmt_ts, h,
 )
 from ..config import Config
@@ -62,27 +64,31 @@ async def start_guest(m: Message) -> None:
 
 
 @router.message(Command("start", "admin", "cancel"), IsAdmin())
-async def main_menu_cmd(m: Message, state: FSMContext) -> None:
+async def main_menu_cmd(m: Message, state: FSMContext, db: DB) -> None:
     await state.clear()
-    await main_menu(m)
+    await set_admin_commands(m.bot, m.from_user.id)
+    await main_menu(m, db)
 
 
 @router.callback_query(Menu.filter(F.section == "main"), IsAdmin())
-async def main_menu_cb(cb: CallbackQuery, state: FSMContext) -> None:
+async def main_menu_cb(cb: CallbackQuery, state: FSMContext, db: DB) -> None:
     await state.clear()
-    await main_menu(cb)
+    await main_menu(cb, db)
 
 
-async def main_menu(target) -> None:
+async def main_menu(target, db: DB | None = None) -> None:
     b = InlineKeyboardBuilder()
+    pending = await db.list_pending() if db else []
+    if pending:
+        b.button(text=f"🆕 Новые чаты, ждут подключения: {len(pending)}", callback_data=Menu(section="new"))
     for text, sec in [
         ("📥 Рабочие чаты", "src"), ("🤝 Партнёры", "prt"), ("#️⃣ Хештеги", "tags"),
         ("📋 История заявок", "hist"), ("📊 Статистика", "stats"), ("👮 Администраторы", "admins"),
         ("⚙️ Настройки", "settings"), ("📤 Выгрузка CSV", "export"),
     ]:
         b.button(text=text, callback_data=Menu(section=sec))
-    b.adjust(2)
-    await show(target, "<b>Панель управления</b>", b)
+    b.adjust(*([1] if pending else []), 2)
+    await show(target, "<b>Панель управления</b>\n\nБыстрые команды — в меню слева от поля ввода, справка: /help", b)
 
 
 # ---------------- чаты ----------------
@@ -91,9 +97,9 @@ async def chats_list(cb: CallbackQuery, callback_data: Menu, db: DB) -> None:
     kind = "source" if callback_data.section == "src" else "partner"
     chats = await db.list_chats(kind)
     title = "Рабочие чаты менеджеров" if kind == "source" else "Чаты партнёров"
-    cmd = "/source" if kind == "source" else "/partner"
     text = (f"<b>{title}</b>\n\n🟢 активен · ⏸ отключён\n\n"
-            f"Добавить: добавьте бота в группу и выберите тип чата (или напишите там {cmd}).")
+            "Добавить: добавьте бота в группу — вопрос «что это за чат?» придёт сюда, в личку. "
+            "В самом чате бот ничего не пишет.")
     if not chats:
         text += "\n\nПока пусто."
     b = InlineKeyboardBuilder()
@@ -121,7 +127,8 @@ async def chat_card(cb: CallbackQuery, db: DB, chat_id: int) -> None:
         section = "src"
     else:
         tags = await db.tags_for_chat(chat_id)
-        lines.append("Хештеги: " + (", ".join(f"#{h(t['display'])}" for t in tags) or "— (привяжите: /tag ИМЯ в чате)"))
+        lines.append("Хештеги: " + (", ".join(f"#{h(t['display'])}" for t in tags) or "— не привязаны"))
+        b.button(text="#️⃣ Хештеги этого чата", callback_data=ChatCb(action="tags", chat_id=chat_id))
         section = "prt"
     b.button(text="⏸ Отключить" if c["active"] else "▶️ Включить", callback_data=ChatCb(action="toggle", chat_id=chat_id))
     b.button(text="🗑 Удалить", callback_data=ChatCb(action="del", chat_id=chat_id))
@@ -130,8 +137,18 @@ async def chat_card(cb: CallbackQuery, db: DB, chat_id: int) -> None:
     await show(cb, "\n".join(lines), b)
 
 
+@router.callback_query(ChatCb.filter(F.action == "newtag"), IsAdmin())
+async def chat_new_tag(cb: CallbackQuery, callback_data: ChatCb, state: FSMContext) -> None:
+    await state.set_state(AddTag.name)
+    await state.update_data(bind_chat=callback_data.chat_id)
+    b = InlineKeyboardBuilder()
+    b.button(text="Отмена", callback_data=ChatCb(action="tags", chat_id=callback_data.chat_id))
+    await show(cb, "Пришлите название хештега, например <code>GRIFON</code>", b)
+
+
 @router.callback_query(ChatCb.filter(), IsAdmin())
-async def chat_action(cb: CallbackQuery, callback_data: ChatCb, db: DB) -> None:
+async def chat_action(cb: CallbackQuery, callback_data: ChatCb, db: DB, state: FSMContext) -> None:
+    await state.clear()
     cid, act = callback_data.chat_id, callback_data.action
     c = await db.get_chat(cid)
     if not c:
@@ -153,7 +170,52 @@ async def chat_action(cb: CallbackQuery, callback_data: ChatCb, db: DB) -> None:
     elif act == "routes":
         await routes_screen(cb, db, cid)
         return
+    elif act == "tags":
+        await partner_tag_picker(cb, db, cid)
+        return
     await chat_card(cb, db, cid)
+
+
+async def partner_tag_picker(target, db: DB, chat_id: int, first_time: bool = False) -> None:
+    c = await db.get_chat(chat_id)
+    tags = await db.list_tags()
+    b = InlineKeyboardBuilder()
+    for t in tags:
+        mark = "✅" if t["chat_id"] == chat_id else ("↪️" if t["chat_id"] else "▫️")
+        b.button(text=f"{mark} #{t['display']}", callback_data=ChatTag(chat_id=chat_id, tag_id=t["id"]))
+    b.button(text="➕ Новый хештег", callback_data=ChatCb(action="newtag", chat_id=chat_id))
+    b.button(text="Готово", callback_data=ChatCb(action="open", chat_id=chat_id))
+    b.adjust(*([2] * ((len(tags) + 1) // 2)), 1, 1)
+    head = f"✅ <b>{h(c['title'])}</b> подключён как чат партнёра.\n\n" if first_time else f"<b>{h(c['title'])}</b>\n\n"
+    await show(target, head + "Какие хештеги отправлять в этот чат? Нажмите, чтобы привязать или отвязать.\n"
+                              "✅ этот чат · ↪️ сейчас привязан к другому партнёру · ▫️ свободен", b)
+
+
+@router.callback_query(ChatTag.filter(), IsAdmin())
+async def chat_tag_toggle(cb: CallbackQuery, callback_data: ChatTag, db: DB) -> None:
+    t = await db.get_tag(callback_data.tag_id)
+    if t:
+        new = None if t["chat_id"] == callback_data.chat_id else callback_data.chat_id
+        await db.update_tag(t["id"], chat_id=new)
+    await partner_tag_picker(cb, db, callback_data.chat_id)
+
+
+@router.callback_query(Menu.filter(F.section == "new"), IsAdmin())
+async def pending_list(cb: CallbackQuery, db: DB) -> None:
+    pending = await db.list_pending()
+    if not pending:
+        await show(cb, "Новых чатов нет. Добавьте бота в группу — вопрос придёт сюда.", _back())
+        return
+    await cb.answer()
+    for p in pending:
+        await cb.message.answer(f"<b>{h(p['title'])}</b> — что это за чат?", parse_mode="HTML",
+                                reply_markup=register_kb(p["chat_id"]))
+
+
+def _back(section: str = "main") -> InlineKeyboardBuilder:
+    b = InlineKeyboardBuilder()
+    back_btn(b, section)
+    return b
 
 
 async def routes_screen(cb: CallbackQuery, db: DB, chat_id: int) -> None:
@@ -264,6 +326,12 @@ async def add_tag_name(m: Message, db: DB, state: FSMContext) -> None:
         return
     if await db.get_tag_by_name(norm_tag(name)):
         await m.answer("Такой хештег уже есть. Другое название:")
+        return
+    data = await state.get_data()
+    if data.get("bind_chat"):
+        await db.add_tag(norm_tag(name), name.upper(), data["bind_chat"])
+        await state.clear()
+        await partner_tag_picker(m, db, data["bind_chat"])
         return
     await state.update_data(new_tag=name)
     await pick_chat(m, 0, db, f"В какой чат отправлять <b>#{h(name.upper())}</b>?")
@@ -429,6 +497,10 @@ async def admin_action(cb: CallbackQuery, callback_data: AdminCb, db: DB, cfg: C
                        "(он может узнать его, написав боту /start) или перешлите его сообщение.", b)
         return
     await db.remove_admin(callback_data.user_id)
+    try:
+        await cb.bot.delete_my_commands(scope=BotCommandScopeChat(chat_id=callback_data.user_id))
+    except TelegramAPIError:
+        pass
     await admins_list(cb, db, cfg, state)
 
 
@@ -446,7 +518,8 @@ async def add_admin(m: Message, db: DB, cfg: Config, state: FSMContext) -> None:
     await db.add_admin(uid, m.from_user.id)
     await state.clear()
     await m.answer(f"Добавлен администратор <code>{uid}</code>", parse_mode="HTML")
-    await main_menu(m)
+    await set_admin_commands(m.bot, uid)
+    await main_menu(m, db)
 
 
 # ---------------- настройки ----------------
@@ -478,7 +551,12 @@ async def setting_toggle(cb: CallbackQuery, callback_data: SettingCb, db: DB) ->
 
 # ---------------- выгрузка ----------------
 @router.callback_query(Menu.filter(F.section == "export"), IsAdmin())
-async def export_csv(cb: CallbackQuery, db: DB, cfg: Config) -> None:
+async def export_csv_cb(cb: CallbackQuery, db: DB, cfg: Config) -> None:
+    await cb.answer()
+    await export_csv(cb.message, db, cfg)
+
+
+async def export_csv(m: Message, db: DB, cfg: Config) -> None:
     buf = io.StringIO()
     w = csv.writer(buf, delimiter=";")
     w.writerow(["Номер", "Дата", "Рабочий чат", "ID менеджера", "Клиент", "Телефон", "Хештег", "Партнёр", "Статус"])
@@ -487,11 +565,89 @@ async def export_csv(cb: CallbackQuery, db: DB, cfg: Config) -> None:
                     r["phone"], r["tag"], r["partner_title"], STATUS_LABELS.get(r["status"], r["status"])])
     data = ("﻿" + buf.getvalue()).encode("utf-8")  # BOM — чтобы Excel открыл кириллицу
     name = f"zayavki_{datetime.now(cfg.tz):%Y-%m-%d}.csv"
-    await cb.message.answer_document(BufferedInputFile(data, name), caption="Все заявки")
-    await cb.answer()
+    await m.answer_document(BufferedInputFile(data, name), caption="Все заявки")
+
+
+# ---------------- быстрые команды ----------------
+HELP = """<b>Как работает бот</b>
+Менеджер пишет заявку в рабочем чате и ставит хештег партнёра, например <code>#GRIFON</code>. Бот копирует её от своего имени в чат партнёра: без автора, @упоминаний и ссылок. Менеджеру приходит ответ «✅ Заявка №… отправлена».
+
+<b>Подключить чат</b>
+Добавьте бота в группу. Вопрос «что это за чат?» придёт сюда, в личку. Для чата партнёра сразу выберите или создайте хештег. В самой группе бот ничего не пишет.
+
+<b>Команды</b>
+/admin — панель управления
+/chats — рабочие чаты, партнёры, новые чаты
+/tags — хештеги: создать, переименовать, перепривязать, отключить
+/history — последние заявки
+/find 1058 — карточка заявки с историей статусов
+/stats — статистика по партнёрам, статусам, менеджерам
+/export — все заявки в CSV (открывается в Excel)
+/cancel — выйти из любого шага
+
+<b>Партнёры</b>
+Под каждой заявкой у партнёра кнопки статусов. Уведомлять ли менеджеров о смене статуса — /admin → Настройки."""
+
+
+@router.message(Command("help"), IsAdmin())
+async def help_cmd(m: Message) -> None:
+    await m.answer(HELP, parse_mode="HTML")
+
+
+@router.message(Command("chats"), IsAdmin())
+async def chats_cmd(m: Message, db: DB, state: FSMContext) -> None:
+    await state.clear()
+    pending = await db.list_pending()
+    b = InlineKeyboardBuilder()
+    if pending:
+        b.button(text=f"🆕 Новые чаты: {len(pending)}", callback_data=Menu(section="new"))
+    b.button(text="📥 Рабочие чаты менеджеров", callback_data=Menu(section="src"))
+    b.button(text="🤝 Чаты партнёров", callback_data=Menu(section="prt"))
+    b.adjust(1)
+    await show(m, "<b>Чаты</b>", b)
+
+
+@router.message(Command("tags"), IsAdmin())
+async def tags_cmd(m: Message, db: DB, state: FSMContext) -> None:
+    await tags_list(m, db, state)
+
+
+@router.message(Command("history"), IsAdmin())
+async def history_cmd(m: Message, db: DB, cfg: Config, state: FSMContext) -> None:
+    await state.clear()
+    await hist_page(m, db, cfg, 0)
+
+
+@router.message(Command("find"), IsAdmin())
+async def find_cmd(m: Message, command: CommandObject, db: DB, cfg: Config, state: FSMContext) -> None:
+    num = (command.args or "").strip().lstrip("№#")
+    if num.isdigit() and await db.get_request(int(num)):
+        await state.clear()
+        await req_card(m, db, cfg, int(num))
+        return
+    await state.set_state(FindReq.number)
+    await m.answer("Пришлите номер заявки:" if not num else "Заявка не найдена. Другой номер:")
+
+
+@router.message(Command("stats"), IsAdmin())
+async def stats_cmd(m: Message, db: DB, cfg: Config) -> None:
+    await stats(m, db, cfg)
+
+
+@router.message(Command("export"), IsAdmin())
+async def export_cmd(m: Message, db: DB, cfg: Config) -> None:
+    await export_csv(m, db, cfg)
+
+
+async def set_admin_commands(bot: Bot, user_id: int) -> None:
+    try:
+        await bot.set_my_commands([BotCommand(command=c, description=d) for c, d in ADMIN_COMMANDS],
+                                  scope=BotCommandScopeChat(chat_id=user_id))
+    except TelegramAPIError:
+        pass  # админ ещё не открывал бота — команды появятся после /start
 
 
 # Любые прочие сообщения админа в личке при отсутствии сценария — подсказка
 @router.message(StateFilter(None), IsAdmin())
 async def fallback(m: Message) -> None:
-    await m.answer("Откройте панель: /admin")
+    await m.answer("Панель: /admin · справка: /help")

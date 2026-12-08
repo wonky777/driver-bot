@@ -48,6 +48,12 @@ CREATE TABLE IF NOT EXISTS status_history (
     changed_at  INTEGER NOT NULL,
     changed_by  INTEGER
 );
+CREATE TABLE IF NOT EXISTS pending_chats (    -- бот в группе, но чат ещё не подключён
+    chat_id   INTEGER PRIMARY KEY,
+    title     TEXT NOT NULL DEFAULT '',
+    added_by  INTEGER,
+    added_at  INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -105,6 +111,21 @@ class DB:
             "ON CONFLICT(chat_id) DO UPDATE SET title = excluded.title, kind = excluded.kind",
             (chat_id, title, kind, now()),
         )
+        await self.remove_pending(chat_id)
+
+    async def add_pending(self, chat_id: int, title: str, added_by: int | None) -> None:
+        await self._exec(
+            "INSERT OR REPLACE INTO pending_chats VALUES (?, ?, ?, ?)", (chat_id, title, added_by, now())
+        )
+
+    async def remove_pending(self, chat_id: int) -> None:
+        await self._exec("DELETE FROM pending_chats WHERE chat_id = ?", (chat_id,))
+
+    async def list_pending(self):
+        return await self._all("SELECT * FROM pending_chats ORDER BY added_at DESC")
+
+    async def get_pending(self, chat_id: int):
+        return await self._one("SELECT * FROM pending_chats WHERE chat_id = ?", (chat_id,))
 
     async def get_chat(self, chat_id: int):
         return await self._one("SELECT * FROM chats WHERE chat_id = ?", (chat_id,))
@@ -126,6 +147,7 @@ class DB:
         await self.conn.execute("PRAGMA foreign_keys = OFF")
         for sql in (
             "UPDATE chats SET chat_id = ? WHERE chat_id = ?",
+            "UPDATE pending_chats SET chat_id = ? WHERE chat_id = ?",
             "UPDATE tags SET chat_id = ? WHERE chat_id = ?",
             "UPDATE routes SET source_chat_id = ? WHERE source_chat_id = ?",
             "UPDATE requests SET source_chat_id = ? WHERE source_chat_id = ?",

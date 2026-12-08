@@ -24,8 +24,10 @@ async def main() -> None:
     # порядок важен: статусы и служебные команды групп — раньше общей маршрутизации
     dp.include_routers(status.router, groups.router, admin.router, routing.router)
 
-    await bot.set_my_commands([BotCommand(command="admin", description="Панель управления")],
+    await bot.set_my_commands([BotCommand(command="start", description="Узнать свой Telegram ID")],
                               scope=BotCommandScopeAllPrivateChats())
+    for uid in set(cfg.owner_ids) | {a["user_id"] for a in await db.list_admins()}:
+        await admin.set_admin_commands(bot, uid)  # полный список команд видят только админы
     await bot.set_my_commands([], scope=BotCommandScopeAllGroupChats())  # не светим команды в группах
     try:
         await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())

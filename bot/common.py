@@ -46,6 +46,12 @@ class StatusCb(CallbackData, prefix="st"):
 
 class RegisterCb(CallbackData, prefix="reg"):
     kind: str  # source | partner | no
+    chat_id: int
+
+
+class ChatTag(CallbackData, prefix="ct"):
+    chat_id: int
+    tag_id: int
 
 
 class Menu(CallbackData, prefix="m"):
@@ -99,3 +105,24 @@ def status_kb(req_id: int, current: str) -> InlineKeyboardMarkup:
 
 def back_btn(b: InlineKeyboardBuilder, section: str = "main", text: str = "‹ Назад") -> None:
     b.button(text=text, callback_data=Menu(section=section))
+
+
+def register_kb(chat_id: int) -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    b.button(text="📥 Рабочий чат менеджеров", callback_data=RegisterCb(kind="source", chat_id=chat_id))
+    b.button(text="🤝 Чат партнёра", callback_data=RegisterCb(kind="partner", chat_id=chat_id))
+    b.button(text="Не подключать", callback_data=RegisterCb(kind="no", chat_id=chat_id))
+    b.adjust(1)
+    return b.as_markup()
+
+
+ADMIN_COMMANDS = [
+    ("admin", "Панель управления"),
+    ("chats", "Чаты: менеджеры, партнёры, новые"),
+    ("tags", "Хештеги и привязка к партнёрам"),
+    ("history", "Последние заявки"),
+    ("find", "Найти заявку: /find 1058"),
+    ("stats", "Статистика"),
+    ("export", "Выгрузить заявки в CSV"),
+    ("help", "Как пользоваться ботом"),
+]
