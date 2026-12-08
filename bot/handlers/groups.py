@@ -12,7 +12,7 @@ from aiogram.types import CallbackQuery, ChatMemberUpdated, Message
 from ..common import IsAdmin, RegisterCb, h, register_kb, user_is_admin
 from ..config import Config
 from ..db import DB
-from ..parsing import norm_tag, valid_tag_name
+from ..parsing import FORM_TEMPLATE, norm_tag, valid_tag_name
 
 log = logging.getLogger(__name__)
 router = Router(name="groups")
@@ -43,6 +43,12 @@ async def _hide_command(m: Message) -> None:
         await m.delete()
     except TelegramAPIError:
         pass
+
+
+@router.message(Command("template", "shablon"))
+async def template_cmd(m: Message) -> None:
+    await m.reply("Шаблон заявки — скопируйте, заполните и добавьте хештег партнёра:\n\n"
+                  f"{FORM_TEMPLATE}\n\n#ТЕГ")
 
 
 @router.my_chat_member(ChatMemberUpdatedFilter(JOIN_TRANSITION), GROUPS)

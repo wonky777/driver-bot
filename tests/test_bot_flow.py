@@ -72,6 +72,7 @@ async def env(tmp_path):
     await db.upsert_chat(ROOLIM, "ROOLIM", "partner")
     await db.bind_tag_by_name("grifon", "GRIFON", GRIFON)
     await db.bind_tag_by_name("roolim", "ROOLIM", ROOLIM)
+    await db.set_setting("strict_form", "0")  # старые тесты — свободный текст; форма проверяется отдельно
     yield bot, dp, db, session
     await db.close()
 
@@ -286,3 +287,61 @@ async def test_quick_commands(env):
     assert "Хештеги" in await cmd("/tags")
     assert "История" in await cmd("/history")
     assert "Чаты" in await cmd("/chats")
+
+
+FORM = """ФИО: Иван Иванов
+Телефон: +7 999 123-45-67
+Автомобиль: TENET T7
+Комментарий: готов выйти сразу
+мой тг @manager_max
+#GRIFON"""
+
+
+async def test_strict_form_reject_then_edit(env):
+    from aiogram.methods import DeleteMessage, EditMessageText
+    bot, dp, db, s = env
+    await db.set_setting("strict_form", "1")
+    bad = gmsg("ФИО: Иван Иванов\nАвтомобиль: TENET T7\n#GRIFON")
+    await feed(bot, dp, message=bad)
+    rej = sent(s, SendMessage)[-1]
+    assert rej.chat_id == SRC and "не отправлена" in rej.text and "Телефон" in rej.text
+    assert await db.count_requests() == 0 and not any(c.chat_id == GRIFON for c in sent(s, SendMessage))
+    # та же ошибка при повторной правке — не плодим сообщений
+    await feed(bot, dp, edited_message=bad.model_copy(update={"text": bad.text + " "}))
+    n_rej = len([c for c in sent(s, SendMessage) if c.chat_id == SRC])
+    assert n_rej == 1
+    # менеджер исправил сообщение — заявка ушла, ошибка удалена
+    await feed(bot, dp, edited_message=bad.model_copy(update={"text": FORM}))
+    to_p = [c for c in sent(s, SendMessage) if c.chat_id == GRIFON][0]
+    assert to_p.text == ("Заявка №1058\n\nФИО: Иван Иванов\nТелефон: +7 999 123-45-67\n"
+                         "Автомобиль: TENET T7\nКомментарий: готов выйти сразу\nмой тг")
+    assert sent(s, DeleteMessage)
+    r = await db.get_request(1058)
+    assert (r["car"], r["comment"]) == ("TENET T7", "готов выйти сразу\nмой тг")
+    # повторная правка уже отправленной заявки — без дублей
+    await feed(bot, dp, edited_message=bad.model_copy(update={"text": FORM + " ок"}))
+    assert await db.count_requests() == 1
+
+
+async def test_strict_form_drops_text_outside_form(env):
+    bot, dp, db, s = env
+    await db.set_setting("strict_form", "1")
+    await feed(bot, dp, message=gmsg("Привет, это Максим, мой номер 89990001122\n" + FORM))
+    to_p = [c for c in sent(s, SendMessage) if c.chat_id == GRIFON][0]
+    assert "Максим" not in to_p.text and "89990001122" not in to_p.text
+
+
+async def test_required_fields_setting_and_backup(env, tmp_path):
+    from aiogram.methods import SendDocument
+    from bot.backup import make_backup, send_backup
+    bot, dp, db, s = env
+    await db.set_setting("strict_form", "1")
+    await db.set_setting("required_fields", "name,phone,issue_date")
+    await feed(bot, dp, message=gmsg(FORM))
+    assert "Дата выдачи" in sent(s, SendMessage)[-1].text and await db.count_requests() == 0
+    cfg = dp["cfg"]
+    path = await send_backup(bot, db, cfg)
+    import aiosqlite, os
+    assert os.path.exists(path) and sent(s, SendDocument)[-1].chat_id == OWNER
+    async with aiosqlite.connect(path) as c:
+        assert (await (await c.execute("SELECT value FROM settings WHERE key='required_fields'")).fetchone())[0] == "name,phone,issue_date"

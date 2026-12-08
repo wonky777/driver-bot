@@ -19,7 +19,8 @@ from ..common import (
 )
 from ..config import Config
 from ..db import DB
-from ..parsing import norm_tag, valid_tag_name
+from ..backup import send_backup
+from ..parsing import FIELD_TITLES, FORM_FIELDS, FORM_TEMPLATE, norm_tag, valid_tag_name
 
 router = Router(name="admin")
 router.message.filter(F.chat.type == "private")
@@ -84,7 +85,7 @@ async def main_menu(target, db: DB | None = None) -> None:
     for text, sec in [
         ("📥 Рабочие чаты", "src"), ("🤝 Партнёры", "prt"), ("#️⃣ Хештеги", "tags"),
         ("📋 История заявок", "hist"), ("📊 Статистика", "stats"), ("👮 Администраторы", "admins"),
-        ("⚙️ Настройки", "settings"), ("📤 Выгрузка CSV", "export"),
+        ("⚙️ Настройки", "settings"), ("📤 Выгрузка CSV", "export"), ("💾 Бэкап сейчас", "backup"),
     ]:
         b.button(text=text, callback_data=Menu(section=sec))
     b.adjust(*([1] if pending else []), 2)
@@ -429,8 +430,11 @@ async def req_card(target, db: DB, cfg: Config, req_id: int) -> None:
     lines = [
         f"<b>Заявка №{r['id']}</b>",
         f"Создана: {fmt_ts(r['created_at'], cfg)}",
-        f"Клиент: {h(r['client_name'])}",
+        f"ФИО: {h(r['client_name'])}",
         f"Телефон: {h(r['phone'])}",
+        f"Автомобиль: {h(r['car'])}",
+        f"Дата выдачи: {h(r['issue_date'])}",
+        f"Комментарий: {h(r['comment'])}",
         f"Хештег: #{h(r['tag'])} → {h(r['partner_title'])}",
         f"Рабочий чат: {h(src['title'] if src else r['source_chat_id'])}",
         f"Менеджер (ID): {mgr}",
@@ -524,6 +528,7 @@ async def add_admin(m: Message, db: DB, cfg: Config, state: FSMContext) -> None:
 
 # ---------------- настройки ----------------
 SETTINGS = {
+    "strict_form": "Единая форма заявки (без неё не отправится)",
     "status_buttons": "Кнопки статусов под заявкой у партнёра",
     "notify_managers": "Сообщать менеджерам об изменении статуса",
 }
@@ -535,17 +540,30 @@ async def settings_menu(cb: CallbackQuery, db: DB) -> None:
     for key, label in SETTINGS.items():
         on = await db.get_setting(key) == "1"
         b.button(text=f"{'✅' if on else '▫️'} {label}", callback_data=SettingCb(key=key))
+    strict = await db.get_setting("strict_form") == "1"
+    required = (await db.get_setting("required_fields")).split(",")
+    if strict:
+        for key, title, _ in FORM_FIELDS:
+            b.button(text=f"{'✅' if key in required else '▫️'} Обязательно: {title}", callback_data=SettingCb(key=f"req_{key}"))
     back_btn(b)
     b.adjust(1)
-    await show(cb, "<b>Настройки</b>\n\nСообщение менеджерам уходит ответом на исходную заявку: "
+    await show(cb, "<b>Настройки</b>\n\n"
+                   "<b>Единая форма</b>: заявка уходит, только если заполнены обязательные поля. Партнёру "
+                   "передаются только поля формы — всё, что написано вне её, отбрасывается.\n\n"
+                   "<b>Уведомления менеджерам</b> уходят ответом на заявку: "
                    "«Заявка №1058. Иван Иванов. Статус: получил автомобиль».", b)
 
 
 @router.callback_query(SettingCb.filter(), IsAdmin())
 async def setting_toggle(cb: CallbackQuery, callback_data: SettingCb, db: DB) -> None:
-    if callback_data.key in SETTINGS:
-        cur = await db.get_setting(callback_data.key)
-        await db.set_setting(callback_data.key, "0" if cur == "1" else "1")
+    key = callback_data.key
+    if key in SETTINGS:
+        cur = await db.get_setting(key)
+        await db.set_setting(key, "0" if cur == "1" else "1")
+    elif key.startswith("req_") and key[4:] in FIELD_TITLES:
+        req = [x for x in (await db.get_setting("required_fields")).split(",") if x]
+        req = [x for x in req if x != key[4:]] if key[4:] in req else req + [key[4:]]
+        await db.set_setting("required_fields", ",".join(req))
     await settings_menu(cb, db)
 
 
@@ -559,21 +577,27 @@ async def export_csv_cb(cb: CallbackQuery, db: DB, cfg: Config) -> None:
 async def export_csv(m: Message, db: DB, cfg: Config) -> None:
     buf = io.StringIO()
     w = csv.writer(buf, delimiter=";")
-    w.writerow(["Номер", "Дата", "Рабочий чат", "ID менеджера", "Клиент", "Телефон", "Хештег", "Партнёр", "Статус"])
+    w.writerow(["Номер", "Дата", "Рабочий чат", "ID менеджера", "ФИО", "Телефон", "Автомобиль", "Дата выдачи",
+                "Комментарий", "Хештег", "Партнёр", "Статус"])
     for r in await db.all_requests():
         w.writerow([r["id"], fmt_ts(r["created_at"], cfg), r["source_title"], r["manager_id"], r["client_name"],
-                    r["phone"], r["tag"], r["partner_title"], STATUS_LABELS.get(r["status"], r["status"])])
+                    r["phone"], r["car"], r["issue_date"], r["comment"], r["tag"], r["partner_title"],
+                    STATUS_LABELS.get(r["status"], r["status"])])
     data = ("﻿" + buf.getvalue()).encode("utf-8")  # BOM — чтобы Excel открыл кириллицу
     name = f"zayavki_{datetime.now(cfg.tz):%Y-%m-%d}.csv"
     await m.answer_document(BufferedInputFile(data, name), caption="Все заявки")
 
 
 # ---------------- быстрые команды ----------------
-HELP = """<b>Как работает бот</b>
+HELP = f"""<b>Как работает бот</b>
 Менеджер пишет заявку в рабочем чате и ставит хештег партнёра, например <code>#GRIFON</code>. Бот копирует её от своего имени в чат партнёра: без автора, @упоминаний и ссылок. Менеджеру приходит ответ «✅ Заявка №… отправлена».
 
 <b>Подключить чат</b>
 Добавьте бота в группу. Вопрос «что это за чат?» придёт сюда, в личку. Для чата партнёра сразу выберите или создайте хештег. В самой группе бот ничего не пишет.
+
+<b>Форма заявки</b> (шаблон в рабочем чате: /template)
+<code>{FORM_TEMPLATE}</code>
+Если обязательное поле не заполнено, бот ответит «❌ не отправлена» — менеджер исправляет это же сообщение, и заявка уходит сама.
 
 <b>Команды</b>
 /admin — панель управления
@@ -583,6 +607,7 @@ HELP = """<b>Как работает бот</b>
 /find 1058 — карточка заявки с историей статусов
 /stats — статистика по партнёрам, статусам, менеджерам
 /export — все заявки в CSV (открывается в Excel)
+/backup — копия базы файлом (автоматически каждый день в 03:00)
 /cancel — выйти из любого шага
 
 <b>Партнёры</b>
@@ -632,6 +657,17 @@ async def find_cmd(m: Message, command: CommandObject, db: DB, cfg: Config, stat
 @router.message(Command("stats"), IsAdmin())
 async def stats_cmd(m: Message, db: DB, cfg: Config) -> None:
     await stats(m, db, cfg)
+
+
+@router.callback_query(Menu.filter(F.section == "backup"), IsAdmin())
+async def backup_cb(cb: CallbackQuery, db: DB, cfg: Config) -> None:
+    await cb.answer("Делаю бэкап…")
+    await send_backup(cb.bot, db, cfg, to=[cb.from_user.id])
+
+
+@router.message(Command("backup"), IsAdmin())
+async def backup_cmd(m: Message, db: DB, cfg: Config) -> None:
+    await send_backup(m.bot, db, cfg, to=[m.from_user.id])
 
 
 @router.message(Command("export"), IsAdmin())

@@ -60,7 +60,8 @@ CREATE TABLE IF NOT EXISTS settings (
 );
 """
 
-DEFAULT_SETTINGS = {"status_buttons": "1", "notify_managers": "0"}
+DEFAULT_SETTINGS = {"status_buttons": "1", "notify_managers": "0", "strict_form": "1", "required_fields": "name,phone"}
+NEW_REQUEST_COLUMNS = {"car": "TEXT", "issue_date": "TEXT", "comment": "TEXT"}
 
 
 def now() -> int:
@@ -78,6 +79,10 @@ class DB:
         await self.conn.execute("PRAGMA foreign_keys = ON")
         await self.conn.execute("PRAGMA journal_mode = WAL")
         await self.conn.executescript(SCHEMA)
+        cols = {r["name"] for r in await self._all("PRAGMA table_info(requests)")}
+        for col, typ in NEW_REQUEST_COLUMNS.items():  # миграция старой базы
+            if col not in cols:
+                await self.conn.execute(f"ALTER TABLE requests ADD COLUMN {col} {typ}")
         if request_id_start > 1:
             await self.conn.execute(
                 "INSERT INTO sqlite_sequence(name, seq) SELECT 'requests', ? "
@@ -239,18 +244,28 @@ class DB:
 
     # ---------- заявки ----------
     async def create_request(self, *, source_chat_id, source_message_id, manager_id,
-                             client_name, phone, tag, partner_chat_id) -> int:
+                             client_name, phone, tag, partner_chat_id,
+                             car=None, issue_date=None, comment=None) -> int:
         ts = now()
         rid = await self._exec(
             "INSERT INTO requests (created_at, source_chat_id, source_message_id, manager_id, "
-            "client_name, phone, tag, partner_chat_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (ts, source_chat_id, source_message_id, manager_id, client_name, phone, tag, partner_chat_id),
+            "client_name, phone, tag, partner_chat_id, car, issue_date, comment) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (ts, source_chat_id, source_message_id, manager_id, client_name, phone, tag, partner_chat_id,
+             car, issue_date, comment),
         )
         await self._exec(
             "INSERT INTO status_history (request_id, status, changed_at, changed_by) VALUES (?, 'new', ?, ?)",
             (rid, ts, manager_id),
         )
         return rid
+
+    async def was_sent(self, source_chat_id: int, source_message_id: int) -> bool:
+        row = await self._one(
+            "SELECT 1 FROM requests WHERE source_chat_id = ? AND source_message_id = ? AND status != 'failed'",
+            (source_chat_id, source_message_id),
+        )
+        return row is not None
 
     async def set_partner_message(self, request_id: int, message_id: int) -> None:
         await self._exec(
@@ -303,6 +318,10 @@ class DB:
             f"GROUP BY {column} ORDER BY n DESC LIMIT ?",
             (since, limit),
         )
+
+    async def backup_to(self, path: str) -> None:
+        async with aiosqlite.connect(path) as target:
+            await self.conn.backup(target)
 
     # ---------- настройки ----------
     async def get_setting(self, key: str) -> str:

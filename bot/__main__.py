@@ -7,6 +7,7 @@ from aiogram import Bot, Dispatcher
 from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.types import BotCommand, BotCommandScopeAllGroupChats, BotCommandScopeAllPrivateChats
 
+from .backup import backup_loop
 from .config import load_config
 from .db import DB
 from .handlers import admin, groups, routing, status
@@ -28,10 +29,13 @@ async def main() -> None:
                               scope=BotCommandScopeAllPrivateChats())
     for uid in set(cfg.owner_ids) | {a["user_id"] for a in await db.list_admins()}:
         await admin.set_admin_commands(bot, uid)  # полный список команд видят только админы
-    await bot.set_my_commands([], scope=BotCommandScopeAllGroupChats())  # не светим команды в группах
+    await bot.set_my_commands([BotCommand(command="template", description="Шаблон заявки")],
+                              scope=BotCommandScopeAllGroupChats())
+    backup_task = asyncio.create_task(backup_loop(bot, db, cfg))
     try:
         await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
     finally:
+        backup_task.cancel()
         await db.close()
 
 

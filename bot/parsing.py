@@ -73,3 +73,48 @@ def extract_fields(text: str) -> tuple[str | None, str | None]:
 
 def truncate(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+# ---------------- единая форма заявки ----------------
+FORM_FIELDS: list[tuple[str, str, tuple[str, ...]]] = [
+    ("name", "ФИО", ("фио", "ф.и.о", "ф.и.о.", "имя", "клиент", "водитель", "кандидат")),
+    ("phone", "Телефон", ("телефон", "тел", "тел.", "номер", "phone")),
+    ("car", "Автомобиль", ("автомобиль", "авто", "машина", "модель")),
+    ("issue_date", "Дата выдачи", ("дата выдачи", "дата", "выдача")),
+    ("comment", "Комментарий", ("комментарий", "коммент", "примечание", "комм")),
+]
+FIELD_TITLES = {k: t for k, t, _ in FORM_FIELDS}
+_ALIASES = {a: k for k, _, al in FORM_FIELDS for a in al}
+_LABEL_RE = re.compile(r"^\s*([^\W\d][\w. ]{0,20}?)\s*[:\-–—]\s*(.*)$")
+
+FORM_TEMPLATE = "\n".join(f"{t}: " for _, t, _ in FORM_FIELDS)
+
+
+def parse_form(text: str) -> dict[str, str]:
+    """Поля «Подпись: значение». Строки без подписи дописываются к предыдущему полю."""
+    form: dict[str, str] = {}
+    last = None
+    for line in (text or "").splitlines():
+        m = _LABEL_RE.match(line)
+        key = _ALIASES.get(m.group(1).strip().casefold().replace("ё", "е")) if m else None
+        if key:
+            form[key] = m.group(2).strip()
+            last = key
+        elif last and line.strip():
+            form[last] = (form[last] + "\n" + line.strip()).strip()
+    return {k: v for k, v in form.items() if v}
+
+
+def phone_ok(phone: str | None) -> bool:
+    return bool(phone) and sum(c.isdigit() for c in phone) >= 10
+
+
+def form_problems(form: dict[str, str], required: list[str]) -> list[str]:
+    problems = [FIELD_TITLES[k] for k in required if not form.get(k)]
+    if form.get("phone") and not phone_ok(form["phone"]):
+        problems.append("Телефон (нужно 10–11 цифр)")
+    return problems
+
+
+def render_form(form: dict[str, str]) -> str:
+    return "\n".join(f"{FIELD_TITLES[k]}: {form[k]}" for k, _, _ in FORM_FIELDS if form.get(k))

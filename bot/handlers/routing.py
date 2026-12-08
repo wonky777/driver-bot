@@ -11,15 +11,32 @@ from aiogram.types import (
 from ..common import status_kb
 from ..config import Config
 from ..db import DB
-from ..parsing import clean_text, extract_fields, extract_tags, truncate
+from collections import OrderedDict
+
+from ..parsing import (
+    FORM_TEMPLATE, clean_text, extract_fields, extract_tags, form_problems, parse_form, render_form, truncate,
+)
 
 log = logging.getLogger(__name__)
 router = Router(name="routing")
 
 _albums: dict[str, list[Message]] = {}
+_recent_albums: "OrderedDict[tuple[int, int], list[Message]]" = OrderedDict()  # для правок подписи альбома
+_errors: dict[tuple[int, int], int] = {}  # (чат, сообщение) → id ответа «не отправлена»
+
+GROUPS = F.chat.type.in_({"group", "supergroup"})
 
 
-@router.message(F.chat.type.in_({"group", "supergroup"}))
+@router.edited_message(GROUPS)
+async def on_edited(m: Message, bot: Bot, db: DB) -> None:
+    """Менеджер исправил заявку (дописал тег или поле) — пробуем отправить, если ещё не ушла."""
+    msgs = [m]
+    if m.media_group_id and (album := _recent_albums.get((m.chat.id, m.message_id))):
+        msgs = [m if x.message_id == m.message_id else x for x in album]
+    await process(msgs, bot, db)
+
+
+@router.message(GROUPS)
 async def on_group_message(m: Message, bot: Bot, db: DB, cfg: Config) -> None:
     if (m.text or "").startswith("/"):
         return
@@ -31,6 +48,10 @@ async def on_group_message(m: Message, bot: Bot, db: DB, cfg: Config) -> None:
         _albums[key] = [m]
         await asyncio.sleep(cfg.album_wait)  # ждём остальные части альбома
         msgs = sorted(_albums.pop(key), key=lambda x: x.message_id)
+        for x in msgs:
+            _recent_albums[(x.chat.id, x.message_id)] = msgs
+        while len(_recent_albums) > 1000:
+            _recent_albums.popitem(last=False)
         await process(msgs, bot, db)
     else:
         await process([m], bot, db)
@@ -48,10 +69,30 @@ async def process(msgs: list[Message], bot: Bot, db: DB) -> None:
     tags = await db.find_tags(extract_tags(raw))
     if not tags:
         return  # нет зарегистрированных хештегов — игнорируем
+    if await db.was_sent(first.chat.id, carrier.message_id):
+        return  # уже отправлена (например, повторная правка)
 
     allowed = await db.allowed_tag_ids(chat["chat_id"])
     cleaned = clean_text(raw, [t["name"] for t in tags])
-    client, phone = extract_fields(cleaned)
+    key = (first.chat.id, carrier.message_id)
+    fields: dict[str, str | None] = {}
+    if await db.get_setting("strict_form") == "1":
+        form = parse_form(cleaned)
+        required = [x for x in (await db.get_setting("required_fields")).split(",") if x]
+        if problems := form_problems(form, required):
+            await _reject(bot, first.chat.id, carrier.message_id, problems)
+            return
+        body = render_form(form)  # партнёру уходят только поля формы, всё лишнее отбрасывается
+        client, phone = form.get("name"), form.get("phone")
+        fields = {"car": form.get("car"), "issue_date": form.get("issue_date"), "comment": form.get("comment")}
+    else:
+        body = cleaned
+        client, phone = extract_fields(cleaned)
+    if old := _errors.pop(key, None):
+        try:
+            await bot.delete_message(first.chat.id, old)
+        except TelegramAPIError:
+            pass
     manager_id = carrier.from_user.id if carrier.from_user else None
     with_buttons = await db.get_setting("status_buttons") == "1"
 
@@ -66,10 +107,10 @@ async def process(msgs: list[Message], bot: Bot, db: DB) -> None:
             continue
         req_id = await db.create_request(
             source_chat_id=first.chat.id, source_message_id=carrier.message_id, manager_id=manager_id,
-            client_name=client, phone=phone, tag=t["display"], partner_chat_id=t["chat_id"],
+            client_name=client, phone=phone, tag=t["display"], partner_chat_id=t["chat_id"], **fields,
         )
         try:
-            pmid = await deliver(bot, msgs, t["chat_id"], req_id, cleaned, with_buttons)
+            pmid = await deliver(bot, msgs, t["chat_id"], req_id, body, with_buttons)
         except TelegramAPIError as e:
             log.warning("Не удалось отправить заявку %s в %s: %s", req_id, t["chat_id"], e)
             await db.set_status(req_id, "failed", None)
@@ -82,6 +123,23 @@ async def process(msgs: list[Message], bot: Bot, db: DB) -> None:
         first.chat.id, "\n".join(lines),
         reply_parameters=ReplyParameters(message_id=carrier.message_id, allow_sending_without_reply=True),
     )
+
+
+async def _reject(bot: Bot, chat_id: int, message_id: int, problems: list[str]) -> None:
+    key = (chat_id, message_id)
+    text = ("❌ Заявка не отправлена. Не заполнено: " + ", ".join(problems) + ".\n\n"
+            "Исправьте это сообщение (Изменить) — бот отправит его сам, писать заново не нужно.\n\n"
+            f"Шаблон:\n{FORM_TEMPLATE}\n#ТЕГ")
+    if old := _errors.get(key):
+        try:
+            await bot.edit_message_text(text, chat_id=chat_id, message_id=old)
+            return
+        except TelegramAPIError as e:
+            if "not modified" in str(e):
+                return
+    sent = await bot.send_message(chat_id, text, reply_parameters=ReplyParameters(
+        message_id=message_id, allow_sending_without_reply=True))
+    _errors[key] = sent.message_id
 
 
 async def deliver(bot: Bot, msgs: list[Message], chat_id: int, req_id: int, cleaned: str, with_buttons: bool) -> int:
