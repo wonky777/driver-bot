@@ -5,11 +5,12 @@ import logging
 from aiogram import Bot, F, Router
 from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import (
-    ChatMemberUpdatedFilter, Command, CommandObject, JOIN_TRANSITION, LEAVE_TRANSITION,
+    ChatMemberUpdatedFilter, Command, CommandObject, CommandStart, JOIN_TRANSITION, LEAVE_TRANSITION,
 )
-from aiogram.types import CallbackQuery, ChatMemberUpdated, Message
+from aiogram.types import CallbackQuery, ChatMemberUpdated, InlineKeyboardButton, Message, WebAppInfo
+from aiogram.utils.keyboard import InlineKeyboardBuilder
 
-from ..common import IsAdmin, RegisterCb, h, register_kb, user_is_admin
+from ..common import ChatCb, IsAdmin, RegisterCb, h, post_form_button, register_kb, user_is_admin
 from ..config import Config
 from ..db import DB
 from ..parsing import FORM_TEMPLATE, norm_tag, valid_tag_name
@@ -43,6 +44,29 @@ async def _hide_command(m: Message) -> None:
         await m.delete()
     except TelegramAPIError:
         pass
+
+
+@router.message(CommandStart(deep_link=True), F.chat.type == "private", F.text.regexp(r"^/start form_(-?\d+)$"))
+async def open_form(m: Message, cfg: Config, db: DB) -> None:
+    src = int(m.text.split("form_", 1)[1])
+    chat = await db.get_chat(src)
+    if not cfg.webapp_url or not chat or chat["kind"] != "source":
+        await m.answer("Форма сейчас недоступна. Напишите администратору.")
+        return
+    b = InlineKeyboardBuilder()
+    b.row(InlineKeyboardButton(text="📝 Открыть форму", web_app=WebAppInfo(url=f"{cfg.webapp_url}/app?src={src}")))
+    await m.answer(f"Новая заявка из чата «{chat['title']}». Нажмите кнопку, откроется форма.", reply_markup=b.as_markup())
+
+
+@router.message(Command("form"), GROUPS, IsAdmin())
+async def form_cmd(m: Message, bot: Bot, db: DB, cfg: Config) -> None:
+    await _hide_command(m)
+    chat = await db.get_chat(m.chat.id)
+    if not chat or chat["kind"] != "source":
+        await dm_or_group(bot, m.from_user.id, m.chat.id, "Кнопка формы ставится только в рабочем чате менеджеров.")
+        return
+    _, text = await post_form_button(bot, cfg, m.chat.id)
+    await dm_or_group(bot, m.from_user.id, m.chat.id, text)
 
 
 @router.message(Command("template", "shablon"))
@@ -114,8 +138,11 @@ async def register_cb(cb: CallbackQuery, callback_data: RegisterCb, bot: Bot, db
             await dm_or_group(bot, cb.from_user.id, cid, f"<b>{h(title)}</b> подключён как чат партнёра. Привяжите хештег: /chats")
         return
     if callback_data.kind == "source":
+        b = InlineKeyboardBuilder()
+        b.button(text="📌 Поставить в чат кнопку «Новая заявка»", callback_data=ChatCb(action="pinform", chat_id=cid))
         await cb.message.edit_text(f"✅ <b>{h(title)}</b> подключён как рабочий чат менеджеров.\n\n"
-                                   f"💡 Попросите менеджеров написать там /template: бот покажет шаблон заявки.", parse_mode="HTML")
+                                   f"💡 Поставьте в чат кнопку с формой заявки: менеджеры будут открывать её одним нажатием.",
+                                   parse_mode="HTML", reply_markup=b.as_markup())
     else:
         await partner_tag_picker(cb, db, cid, first_time=True)
 

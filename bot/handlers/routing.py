@@ -14,7 +14,7 @@ from ..db import DB
 from collections import OrderedDict
 
 from ..parsing import (
-    FORM_TEMPLATE, strip_tags, clean_text, extract_fields, extract_tags, form_problems, parse_form, render_form, truncate,
+    FIELD_KEYS, FORM_TEMPLATE, strip_tags, clean_text, extract_fields, extract_tags, form_problems, parse_form, render_form, truncate,
 )
 
 log = logging.getLogger(__name__)
@@ -128,6 +128,50 @@ async def process(msgs: list[Message], bot: Bot, db: DB) -> None:
     )
 
 
+async def submit_from_app(bot: Bot, db: DB, *, source_chat_id: int, user_id: int, user_name: str,
+                          form: dict[str, str], tag_id: int) -> tuple[bool, str, int | None]:
+    """Заявка из мини-приложения. Возвращает (успех, текст для формы, номер заявки)."""
+    chat = await db.get_chat(source_chat_id)
+    if not chat or chat["kind"] != "source" or not chat["active"]:
+        return False, "Этот чат не подключён как рабочий.", None
+    t = await db.get_tag(tag_id)
+    if not t:
+        return False, "Партнёр не найден.", None
+    allowed = await db.allowed_tag_ids(source_chat_id)
+    if allowed and tag_id not in allowed:
+        return False, "Из этого чата отправлять этому партнёру нельзя.", None
+    partner = await db.get_chat(t["chat_id"]) if t["chat_id"] else None
+    if not t["active"] or not partner or not partner["active"] or partner["kind"] != "partner":
+        return False, "Партнёр временно отключён.", None
+    form = {k: (v.strip() if k == "comment" else clean_text(v, [])) for k, v in form.items() if k in FIELD_KEYS and v}
+    form = {k: v[:500] for k, v in form.items() if v}
+    required = [x for x in (await db.get_setting("required_fields")).split(",") if x]
+    if problems := form_problems(form, required):
+        return False, "Не заполнено: " + ", ".join(problems), None
+
+    req_id = await db.create_request(
+        source_chat_id=source_chat_id, source_message_id=0, manager_id=user_id,
+        client_name=form.get("name"), phone=form.get("phone"), tag=t["display"], partner_chat_id=t["chat_id"],
+        car=form.get("car"), issue_date=form.get("issue_date"), comment=form.get("comment"),
+    )
+    body = render_form(form)
+    try:
+        pmid = await bot.send_message(
+            t["chat_id"], truncate(f"📋 Заявка №{req_id}\n\n{body}", 4096),
+            reply_markup=status_kb(req_id, "new") if await db.get_setting("status_buttons") == "1" else None,
+        )
+    except TelegramAPIError as e:
+        log.warning("Не удалось отправить заявку %s: %s", req_id, e)
+        await db.set_status(req_id, "failed", None)
+        return False, "Не удалось отправить партнёру. Сообщите администратору.", None
+    await db.set_partner_message(req_id, pmid.message_id)
+    # копия в чат менеджеров: команда видит заявку, на неё приходят уведомления о статусах
+    note = await bot.send_message(
+        source_chat_id, truncate(f"✅ Заявка №{req_id} отправлена в #{t['display']}\n\n{body}\n\nОформил(а): {user_name}", 4096))
+    await db.set_source_message(req_id, note.message_id)
+    return True, f"Заявка №{req_id} отправлена в #{t['display']}", req_id
+
+
 async def _reject(bot: Bot, chat_id: int, message_id: int, problems: list[str]) -> None:
     key = (chat_id, message_id)
     text = ("❌ Заявка не отправлена. Не заполнено: " + ", ".join(problems) + ".\n\n"
@@ -148,7 +192,7 @@ async def _reject(bot: Bot, chat_id: int, message_id: int, problems: list[str]) 
 
 async def deliver(bot: Bot, msgs: list[Message], chat_id: int, req_id: int, cleaned: str, with_buttons: bool) -> int:
     """Отправляет копию от имени бота: без автора, без ссылки на исходник. Возвращает id сообщения с кнопками."""
-    header = f"Заявка №{req_id}"
+    header = f"📋 Заявка №{req_id}"
     body = f"{header}\n\n{cleaned}" if cleaned else header
     kb = status_kb(req_id, "new") if with_buttons else None
 

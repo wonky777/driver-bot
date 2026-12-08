@@ -10,7 +10,10 @@ from aiogram.types import BotCommand, BotCommandScopeAllGroupChats, BotCommandSc
 from .backup import backup_loop
 from .config import load_config
 from .db import DB
+from aiohttp import web
+
 from .handlers import admin, groups, routing, status
+from .webapp import make_app
 
 
 async def main() -> None:
@@ -32,10 +35,14 @@ async def main() -> None:
     await bot.set_my_commands([BotCommand(command="template", description="Шаблон заявки")],
                               scope=BotCommandScopeAllGroupChats())
     backup_task = asyncio.create_task(backup_loop(bot, db, cfg))
+    runner = web.AppRunner(make_app(bot, db, cfg))  # мини-приложение «Новая заявка»
+    await runner.setup()
+    await web.TCPSite(runner, "0.0.0.0", cfg.port).start()
     try:
         await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
     finally:
         backup_task.cancel()
+        await runner.cleanup()
         await db.close()
 
 

@@ -13,6 +13,9 @@ class Config:
     request_id_start: int
     album_wait: float
     tz: ZoneInfo
+    webapp_url: str = ""      # https://… адрес, где бот отдаёт мини-приложение
+    miniapp_direct: bool = False  # в BotFather настроено Main Mini App: кнопка открывает форму сразу
+    port: int = 8080
 
 
 def load_config() -> Config:
@@ -33,4 +36,7 @@ def load_config() -> Config:
         request_id_start=int(os.getenv("REQUEST_ID_START", "1")),
         album_wait=float(os.getenv("ALBUM_WAIT", "1.2")),
         tz=ZoneInfo(os.getenv("TZ_NAME", "Europe/Moscow")),
+        webapp_url=os.getenv("WEBAPP_URL", "").rstrip("/"),
+        miniapp_direct=os.getenv("MINIAPP_DIRECT", "0") == "1",
+        port=int(os.getenv("PORT", "8080")),
     )

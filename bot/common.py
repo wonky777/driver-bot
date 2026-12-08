@@ -107,6 +107,36 @@ def back_btn(b: InlineKeyboardBuilder, section: str = "main", text: str = "‹ �
     b.button(text=text, callback_data=Menu(section=section))
 
 
+async def form_link(bot, cfg: Config, chat_id: int) -> str:
+    me = await bot.me()
+    if cfg.miniapp_direct:
+        return f"https://t.me/{me.username}?startapp={chat_id}"
+    return f"https://t.me/{me.username}?start=form_{chat_id}"
+
+
+async def post_form_button(bot, cfg: Config, chat_id: int) -> tuple[bool, str]:
+    """Кнопка «Новая заявка» в чате менеджеров (с закреплением, если есть права)."""
+    from aiogram.exceptions import TelegramAPIError
+    from aiogram.types import InlineKeyboardButton
+
+    if not cfg.webapp_url:
+        return False, "Мини-приложение не настроено на сервере (WEBAPP_URL)."
+    b = InlineKeyboardBuilder()
+    b.row(InlineKeyboardButton(text="📝 Новая заявка", url=await form_link(bot, cfg, chat_id)))
+    try:
+        msg = await bot.send_message(
+            chat_id, "📝 Заявки оформляются через форму: нажмите кнопку ниже.\n"
+                     "💡 Бот проверит поля сразу, а партнёр получит заявку от имени бота, без ваших данных.",
+            reply_markup=b.as_markup())
+    except TelegramAPIError as e:
+        return False, f"Не удалось написать в чат: {e.message}"
+    try:
+        await bot.pin_chat_message(chat_id, msg.message_id, disable_notification=True)
+        return True, "Кнопка отправлена и закреплена."
+    except TelegramAPIError:
+        return True, "Кнопка отправлена. Закрепить не получилось: дайте боту право закреплять сообщения или закрепите вручную."
+
+
 def register_kb(chat_id: int) -> InlineKeyboardMarkup:
     b = InlineKeyboardBuilder()
     b.button(text="📥 Рабочий чат менеджеров", callback_data=RegisterCb(kind="source", chat_id=chat_id))

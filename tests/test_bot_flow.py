@@ -98,7 +98,7 @@ async def test_text_routed_anonymously(env):
     await feed(bot, dp, message=gmsg(MSG))
     out = sent(s, SendMessage)
     to_partner = [c for c in out if c.chat_id == GRIFON][0]
-    assert to_partner.text.startswith("Заявка №1058\n\nИван Иванов")
+    assert to_partner.text.startswith("📋 Заявка №1058\n\nИван Иванов")
     assert "#grifon" not in to_partner.text and "@manager_max" not in to_partner.text
     assert to_partner.reply_markup is not None
     confirm = [c for c in out if c.chat_id == SRC][0]
@@ -137,7 +137,7 @@ async def test_photo_with_caption_copied(env):
     bot, dp, db, s = env
     await feed(bot, dp, message=gmsg(caption="Иван\n#ГРИФОН".replace("ГРИФОН", "grifon"), photo=True))
     cp = sent(s, CopyMessage)[0]
-    assert cp.chat_id == GRIFON and cp.caption == "Заявка №1058\n\nИван"
+    assert cp.chat_id == GRIFON and cp.caption == "📋 Заявка №1058\n\nИван"
 
 
 async def test_album(env):
@@ -146,7 +146,7 @@ async def test_album(env):
              gmsg(photo=True, album="A1"), gmsg(photo=True, album="A1")]
     await asyncio.gather(*(feed(bot, dp, message=p) for p in parts))
     mg = sent(s, SendMediaGroup)
-    assert len(mg) == 1 and len(mg[0].media) == 3 and mg[0].media[0].caption.startswith("Заявка №1058")
+    assert len(mg) == 1 and len(mg[0].media) == 3 and mg[0].media[0].caption.startswith("📋 Заявка №1058")
     assert await db.count_requests() == 1
 
 
@@ -313,8 +313,8 @@ async def test_strict_form_reject_then_edit(env):
     # менеджер исправил сообщение — заявка ушла, ошибка удалена
     await feed(bot, dp, edited_message=bad.model_copy(update={"text": FORM}))
     to_p = [c for c in sent(s, SendMessage) if c.chat_id == GRIFON][0]
-    assert to_p.text == ("Заявка №1058\n\nФИО: Иван Иванов\nТелефон: +7 999 123-45-67\n"
-                         "Автомобиль: TENET T7\nКомментарий: готов выйти сразу\nмой тг @manager_max")
+    assert to_p.text == ("📋 Заявка №1058\n\n👤 Иван Иванов\n📞 +7 999 123-45-67\n"
+                         "🚗 TENET T7\n💬 готов выйти сразу\nмой тг @manager_max")
     assert sent(s, DeleteMessage)
     r = await db.get_request(1058)
     assert (r["car"], r["comment"]) == ("TENET T7", "готов выйти сразу\nмой тг @manager_max")
@@ -352,7 +352,7 @@ async def test_contacts_only_in_comment(env):
     await db.set_setting("strict_form", "1")
     await feed(bot, dp, message=gmsg("ФИО: Иван @manager_max\nТелефон: +79991234567\nКомментарий: пишите @manager_max\n#grifon"))
     t = [c for c in sent(s, SendMessage) if c.chat_id == GRIFON][0].text
-    assert "ФИО: Иван\n" in t and "Комментарий: пишите @manager_max" in t
+    assert "👤 Иван\n" in t and "💬 пишите @manager_max" in t
 
 
 async def test_resched_asks_date(env):

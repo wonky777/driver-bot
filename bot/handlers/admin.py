@@ -126,6 +126,7 @@ async def chat_card(cb: CallbackQuery, db: DB, chat_id: int) -> None:
         routes = ", ".join(f"#{h(tags[i])}" for i in allowed if i in tags) if allowed else "все хештеги"
         lines.append(f"Разрешённые направления: {routes}")
         b.button(text="🔀 Направления", callback_data=ChatCb(action="routes", chat_id=chat_id))
+        b.button(text="📌 Кнопка «Новая заявка» в чат", callback_data=ChatCb(action="pinform", chat_id=chat_id))
         section = "src"
     else:
         tags = await db.tags_for_chat(chat_id)
@@ -146,6 +147,12 @@ async def chat_new_tag(cb: CallbackQuery, callback_data: ChatCb, state: FSMConte
     b = InlineKeyboardBuilder()
     b.button(text="Отмена", callback_data=ChatCb(action="tags", chat_id=callback_data.chat_id))
     await show(cb, "Пришлите название хештега, например <code>GRIFON</code>", b)
+
+
+@router.callback_query(ChatCb.filter(F.action == "pinform"), IsAdmin())
+async def chat_pin_form(cb: CallbackQuery, callback_data: ChatCb, cfg: Config) -> None:
+    _, text = await post_form_button(cb.bot, cfg, callback_data.chat_id)
+    await cb.answer(text, show_alert=True)
 
 
 @router.callback_query(ChatCb.filter(), IsAdmin())
@@ -599,7 +606,7 @@ HELP = f"""<b>Как работает бот</b>
 <b>Подключить чат</b>
 Добавьте бота в группу. Вопрос «что это за чат?» придёт сюда, в личку. Для чата партнёра сразу выберите или создайте хештег. В самой группе бот ничего не пишет.
 
-<b>Форма заявки</b> (шаблон в рабочем чате: /template)
+<b>Форма заявки</b> (шаблон в рабочем чате: /template). Удобнее через форму: кнопка «📝 Новая заявка» в чате менеджеров (/form в чате или карточка чата в /chats)
 <code>{FORM_TEMPLATE}</code>
 Если обязательное поле не заполнено, бот ответит «❌ не отправлена», а менеджер исправляет это же сообщение, и заявка уходит сама.
 

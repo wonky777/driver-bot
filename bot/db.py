@@ -267,6 +267,9 @@ class DB:
         )
         return row is not None
 
+    async def set_source_message(self, request_id: int, message_id: int) -> None:
+        await self._exec("UPDATE requests SET source_message_id = ? WHERE id = ?", (message_id, request_id))
+
     async def set_partner_message(self, request_id: int, message_id: int) -> None:
         await self._exec(
             "UPDATE requests SET partner_message_id = ? WHERE id = ?", (message_id, request_id)

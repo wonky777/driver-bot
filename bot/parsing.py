@@ -90,6 +90,7 @@ FORM_FIELDS: list[tuple[str, str, tuple[str, ...]]] = [
     ("comment", "Комментарий", ("комментарий", "коммент", "примечание", "комм")),
 ]
 FIELD_TITLES = {k: t for k, t, _ in FORM_FIELDS}
+FIELD_KEYS = set(FIELD_TITLES)
 _ALIASES = {a: k for k, _, al in FORM_FIELDS for a in al}
 _LABEL_RE = re.compile(r"^\s*([^\W\d][\w. ]{0,20}?)\s*[:\-–—]\s*(.*)$")
 
@@ -122,5 +123,9 @@ def form_problems(form: dict[str, str], required: list[str]) -> list[str]:
     return problems
 
 
+FIELD_ICONS = {"name": "👤", "phone": "📞", "car": "🚗", "issue_date": "📅 Дата выдачи:", "comment": "💬"}
+
+
 def render_form(form: dict[str, str]) -> str:
-    return "\n".join(f"{FIELD_TITLES[k]}: {form[k]}" for k, _, _ in FORM_FIELDS if form.get(k))
+    """Вид заявки у партнёра: по строке на поле, с иконками."""
+    return "\n".join(f"{FIELD_ICONS[k]} {form[k]}" for k, _, _ in FORM_FIELDS if form.get(k))
