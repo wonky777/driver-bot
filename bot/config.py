@@ -23,8 +23,9 @@ def load_config() -> Config:
     owners = frozenset(
         int(x) for x in os.getenv("OWNER_IDS", "").replace(" ", "").split(",") if x
     )
-    if not owners:
-        raise SystemExit("OWNER_IDS не задан: впишите свой Telegram ID (узнать: напишите боту /start)")
+    if not owners:  # бот всё равно стартует: /start в личке покажет ID, его и впишите
+        import logging
+        logging.warning("OWNER_IDS не задан — админов нет. Напишите боту /start, чтобы узнать свой ID")
     return Config(
         token=token,
         owner_ids=owners,
